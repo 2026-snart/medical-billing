@@ -1,0 +1,213 @@
+#include "MainWindow.h"
+#include "InvoiceGenerator.h"
+
+#include <QVBoxLayout>
+#include <QHBoxLayout>
+#include <QFormLayout>
+#include <QPushButton>
+#include <QHeaderView>
+#include <QLabel>
+#include <QMessageBox>
+#include <QDate>
+#include <QDesktopServices>
+#include <QUrl>
+#include <QCoreApplication>
+#include <QDir>
+
+MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
+    setWindowTitle("Medical Billing System");
+    resize(800, 600);
+
+    tabs = new QTabWidget(this);
+    tabs->addTab(buildNewInvoiceTab(), "New Patient / Invoice");
+    tabs->addTab(buildRecordsTab(), "Patient Records");
+    setCentralWidget(tabs);
+
+    refreshRecordsTable();
+}
+
+QWidget* MainWindow::buildNewInvoiceTab() {
+    QWidget *page = new QWidget;
+    QVBoxLayout *mainLayout = new QVBoxLayout(page);
+
+    // --- Patient info form ---
+    QFormLayout *form = new QFormLayout;
+    nameEdit    = new QLineEdit;
+    idEdit      = new QLineEdit;
+    ageEdit     = new QLineEdit;
+    contactEdit = new QLineEdit;
+    genderBox   = new QComboBox;
+    genderBox->addItems({"Male", "Female", "Other"});
+
+    form->addRow("Patient Name:", nameEdit);
+    form->addRow("Patient ID:", idEdit);
+    form->addRow("Age:", ageEdit);
+    form->addRow("Gender:", genderBox);
+    form->addRow("Contact:", contactEdit);
+    mainLayout->addLayout(form);
+
+    // --- Services table ---
+    servicesTable = new QTableWidget(0, 3);
+    servicesTable->setHorizontalHeaderLabels({"Service / Procedure", "Qty", "Unit Price ($)"});
+    servicesTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+    mainLayout->addWidget(servicesTable);
+
+    QHBoxLayout *rowButtons = new QHBoxLayout;
+    QPushButton *addRowBtn = new QPushButton("Add Service");
+    QPushButton *removeRowBtn = new QPushButton("Remove Selected");
+    rowButtons->addWidget(addRowBtn);
+    rowButtons->addWidget(removeRowBtn);
+    rowButtons->addStretch();
+    mainLayout->addLayout(rowButtons);
+
+    connect(addRowBtn, &QPushButton::clicked, this, &MainWindow::addServiceRow);
+    connect(removeRowBtn, &QPushButton::clicked, this, &MainWindow::removeSelectedServiceRow);
+    connect(servicesTable, &QTableWidget::cellChanged, this, &MainWindow::recalculateTotal);
+
+    // --- Total + Generate ---
+    QHBoxLayout *bottomLayout = new QHBoxLayout;
+    totalLabel = new QLineEdit("0.00");
+    totalLabel->setReadOnly(true);
+    totalLabel->setAlignment(Qt::AlignRight);
+    QPushButton *generateBtn = new QPushButton("Generate Invoice");
+    generateBtn->setStyleSheet("font-weight:bold; padding:8px;");
+
+    bottomLayout->addWidget(new QLabel("Total: $"));
+    bottomLayout->addWidget(totalLabel);
+    bottomLayout->addStretch();
+    bottomLayout->addWidget(generateBtn);
+    mainLayout->addLayout(bottomLayout);
+
+    connect(generateBtn, &QPushButton::clicked, this, &MainWindow::generateInvoiceClicked);
+
+    addServiceRow(); // start with one empty row
+    return page;
+}
+
+QWidget* MainWindow::buildRecordsTab() {
+    QWidget *page = new QWidget;
+    QVBoxLayout *layout = new QVBoxLayout(page);
+
+    recordsTable = new QTableWidget(0, 5);
+    recordsTable->setHorizontalHeaderLabels({"Invoice ID", "Patient Name", "Patient ID", "Date", "Total ($)"});
+    recordsTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+    recordsTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    layout->addWidget(recordsTable);
+
+    QPushButton *refreshBtn = new QPushButton("Refresh");
+    connect(refreshBtn, &QPushButton::clicked, this, &MainWindow::refreshRecordsTable);
+    layout->addWidget(refreshBtn);
+
+    return page;
+}
+
+void MainWindow::addServiceRow() {
+    int row = servicesTable->rowCount();
+    servicesTable->insertRow(row);
+    servicesTable->setItem(row, 0, new QTableWidgetItem(""));
+    servicesTable->setItem(row, 1, new QTableWidgetItem("1"));
+    servicesTable->setItem(row, 2, new QTableWidgetItem("0.00"));
+}
+
+void MainWindow::removeSelectedServiceRow() {
+    int row = servicesTable->currentRow();
+    if (row >= 0) servicesTable->removeRow(row);
+    recalculateTotal();
+}
+
+QVector<ServiceLine> MainWindow::collectServiceLines() {
+    QVector<ServiceLine> lines;
+    for (int row = 0; row < servicesTable->rowCount(); ++row) {
+        QTableWidgetItem *descItem = servicesTable->item(row, 0);
+        QTableWidgetItem *qtyItem  = servicesTable->item(row, 1);
+        QTableWidgetItem *priceItem = servicesTable->item(row, 2);
+
+        QString desc = descItem ? descItem->text().trimmed() : "";
+        if (desc.isEmpty()) continue;
+
+        int qty = qtyItem ? qtyItem->text().toInt() : 1;
+        double price = priceItem ? priceItem->text().toDouble() : 0.0;
+        if (qty <= 0) qty = 1;
+
+        lines.append({desc, qty, price});
+    }
+    return lines;
+}
+
+void MainWindow::recalculateTotal() {
+    double total = 0.0;
+    for (const ServiceLine &s : collectServiceLines())
+        total += s.total();
+    totalLabel->setText(QString::number(total, 'f', 2));
+}
+
+void MainWindow::generateInvoiceClicked() {
+    if (nameEdit->text().trimmed().isEmpty()) {
+        QMessageBox::warning(this, "Missing Info", "Please enter the patient's name.");
+        return;
+    }
+
+    QVector<ServiceLine> services = collectServiceLines();
+    if (services.isEmpty()) {
+        QMessageBox::warning(this, "Missing Info", "Please add at least one service.");
+        return;
+    }
+
+    double total = 0.0;
+    for (const ServiceLine &s : services) total += s.total();
+
+    QString date = QDate::currentDate().toString("yyyy-MM-dd");
+
+    int invoiceId = Database::saveInvoice(nameEdit->text(), idEdit->text(), ageEdit->text(),
+                                           genderBox->currentText(), contactEdit->text(),
+                                           date, services, total);
+
+    if (invoiceId == -1) {
+        QMessageBox::critical(this, "Error", "Could not save invoice to the database.");
+        return;
+    }
+
+    QString outputFolder = QDir(QCoreApplication::applicationDirPath()).filePath("Invoices");
+    QString filePath = InvoiceGenerator::generate(nameEdit->text(), idEdit->text(), ageEdit->text(),
+                                                    genderBox->currentText(), contactEdit->text(),
+                                                    date, services, total, outputFolder);
+
+    if (filePath.isEmpty()) {
+        QMessageBox::critical(this, "Error", "Could not write the invoice file.");
+        return;
+    }
+
+    QMessageBox::information(this, "Invoice Generated",
+        "Invoice saved to:\n" + filePath +
+        "\n\nIt will now open in your browser. You can share the file directly, "
+        "or use Print > Save as PDF for a PDF copy.");
+
+    QDesktopServices::openUrl(QUrl::fromLocalFile(filePath));
+
+    clearForm();
+    refreshRecordsTable();
+}
+
+void MainWindow::clearForm() {
+    nameEdit->clear();
+    idEdit->clear();
+    ageEdit->clear();
+    contactEdit->clear();
+    genderBox->setCurrentIndex(0);
+    servicesTable->setRowCount(0);
+    addServiceRow();
+    totalLabel->setText("0.00");
+}
+
+void MainWindow::refreshRecordsTable() {
+    QVector<InvoiceRecord> records = Database::listInvoices();
+    recordsTable->setRowCount(records.size());
+    for (int i = 0; i < records.size(); ++i) {
+        const InvoiceRecord &r = records[i];
+        recordsTable->setItem(i, 0, new QTableWidgetItem(QString::number(r.id)));
+        recordsTable->setItem(i, 1, new QTableWidgetItem(r.patientName));
+        recordsTable->setItem(i, 2, new QTableWidgetItem(r.patientId));
+        recordsTable->setItem(i, 3, new QTableWidgetItem(r.date));
+        recordsTable->setItem(i, 4, new QTableWidgetItem(QString::number(r.totalAmount, 'f', 2)));
+    }
+}

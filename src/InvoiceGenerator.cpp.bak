@@ -1,0 +1,70 @@
+#include "InvoiceGenerator.h"
+#include <QFile>
+#include <QTextStream>
+#include <QDir>
+
+QString InvoiceGenerator::generate(const QString &patientName,
+                                    const QString &patientId,
+                                    const QString &age,
+                                    const QString &gender,
+                                    const QString &contact,
+                                    const QString &date,
+                                    const QVector<ServiceLine> &services,
+                                    double total,
+                                    const QString &outputFolder) {
+    QDir dir(outputFolder);
+    if (!dir.exists()) dir.mkpath(".");
+
+    QString fileName = QString("Invoice_%1_%2.html")
+                            .arg(patientId.isEmpty() ? "NA" : patientId)
+                            .arg(date);
+    fileName.replace(" ", "_").replace("/", "-").replace(":", "-");
+    QString filePath = dir.filePath(fileName);
+
+    QFile file(filePath);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Text))
+        return QString();
+
+    QTextStream out(&file);
+
+    out << "<!DOCTYPE html><html><head><meta charset='utf-8'>"
+        << "<title>Invoice - " << patientName << "</title>"
+        << "<style>"
+        << "body{font-family:Arial,sans-serif;margin:40px;color:#222;}"
+        << "h1{color:#2c3e50;border-bottom:2px solid #2c3e50;padding-bottom:8px;}"
+        << ".info{margin:20px 0;}"
+        << ".info p{margin:4px 0;}"
+        << "table{width:100%;border-collapse:collapse;margin-top:20px;}"
+        << "th,td{border:1px solid #ccc;padding:8px;text-align:left;}"
+        << "th{background:#2c3e50;color:white;}"
+        << ".total{font-size:1.2em;font-weight:bold;text-align:right;margin-top:15px;}"
+        << "@media print{button{display:none;}}"
+        << "</style></head><body>";
+
+    out << "<h1>Medical Invoice</h1>";
+
+    out << "<div class='info'>"
+        << "<p><b>Patient Name:</b> " << patientName << "</p>"
+        << "<p><b>Patient ID:</b> " << patientId << "</p>"
+        << "<p><b>Age / Gender:</b> " << age << " / " << gender << "</p>"
+        << "<p><b>Contact:</b> " << contact << "</p>"
+        << "<p><b>Date:</b> " << date << "</p>"
+        << "</div>";
+
+    out << "<table><tr><th>Service / Procedure</th><th>Qty</th><th>Unit Price</th><th>Subtotal</th></tr>";
+    for (const ServiceLine &s : services) {
+        out << "<tr><td>" << s.description << "</td><td>" << s.quantity
+            << "</td><td>$" << QString::number(s.unitPrice, 'f', 2)
+            << "</td><td>$" << QString::number(s.total(), 'f', 2) << "</td></tr>";
+    }
+    out << "</table>";
+
+    out << "<div class='total'>Total Due: $" << QString::number(total, 'f', 2) << "</div>";
+
+    out << "<p style='margin-top:30px;'><button onclick='window.print()'>Print / Save as PDF</button></p>";
+
+    out << "</body></html>";
+
+    file.close();
+    return filePath;
+}

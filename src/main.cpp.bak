@@ -1,0 +1,22 @@
+#include <QApplication>
+#include <QMessageBox>
+#include "MainWindow.h"
+#include "Database.h"
+
+int main(int argc, char *argv[]) {
+    QApplication app(argc, argv);
+
+    if (!Database::open()) {
+        QMessageBox::critical(nullptr, "Database Error",
+            "Could not open billing.db. Make sure the program folder is writable "
+            "(this matters if you're running directly from a flash drive).");
+        return 1;
+    }
+
+    MainWindow window;
+    window.show();
+
+    int result = app.exec();
+    Database::close();
+    return result;
+}
